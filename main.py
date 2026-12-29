@@ -1,5 +1,5 @@
 """Make one vertical Short from a topic and upload it to YouTube."""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 import requests
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -31,15 +31,28 @@ def write_script(topic):
         "description, search (2 words for nature or landscape footage, "
         "no people, no religious images)."
     )
-    r = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-        headers={"x-goog-api-key": env["GEMINI_API_KEY"]},
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json"},
-        },
-        timeout=120,
-    )
+    for attempt in range(1, 4):
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
+                headers={"x-goog-api-key": env["GEMINI_API_KEY"]},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
+                timeout=300,
+            )
+            if r.status_code not in (429, 500, 503, 504):
+                break
+            problem = r.text
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            problem = str(e)
+        print(f"Gemini attempt {attempt} failed: {problem}")
+        if attempt == 3:
+            sys.exit("Gemini did not answer after 3 tries. Try again later.")
+        time.sleep(60)
+    if not r.ok:
+        print(r.text)
     r.raise_for_status()
     return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
 
