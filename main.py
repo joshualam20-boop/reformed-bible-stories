@@ -1,5 +1,6 @@
 """Make one vertical Short from a topic and upload it to YouTube."""
 import json, os, re, subprocess, sys, time
+import edge_tts
 import requests
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -23,15 +24,19 @@ def next_topic():
 
 def write_script(topic):
     prompt = (
-        f"Write a 350-390 word narration (about two and a half minutes) for a YouTube Short about: {topic}\n"
-        "Build it around the creator's angle. Open with a strong hook. "
+        f"Write a 390-410 word narration (just under three minutes) for a YouTube Short about: {topic}\n"
+        "Build it around the creator's angle. Open with a gripping hook. Write as a viral storyteller: where the passage calls for it, build tension and drama, but never add events or words to Scripture. Do not ask viewers to like or subscribe. "
+        "In the last third, speak directly to the viewer as 'you': ask searching "
+        "questions and apply it, grounding what you should do in what God has "
+        "done in Christ, as thankfulness and not to earn salvation. "
         "Use short, plain, warm spoken sentences. Do not invent facts or quotes. "
         "Stay faithful to the Three Forms of Unity, centred on Christ. "
         "Return JSON with keys: script, title (under 90 characters), "
-        "description, scenes (a list of exactly 20 stock-video search terms "
-        "of 1-3 words, in the order of the narration, each showing a concrete "
-        "thing or place mentioned at that moment, e.g. sheep, stormy sea, "
-        "olive tree; no faces, no depictions of God or Jesus)."
+        "description, scenes (a list of exactly 24 stock-video search terms "
+        "of 1-3 words, in the order of the narration, matching each moment. "
+        "Mostly show people, e.g. shepherd walking, crying woman, crowd desert, "
+        "praying hands, man in storm. Never search for God, Jesus, angels, "
+        "crosses, statues or religious paintings)."
     )
     for attempt in range(1, 4):
         try:
@@ -70,13 +75,21 @@ def search(query):
     return r.json()["hits"]
 
 
+BLOCKED = ("jesus", "christ", "god", "crucifix", "nativity", "statue", "painting", "angel")
+
+
+def allowed(hit):
+    words = re.findall(r"[a-z]+", hit.get("tags", "").lower())
+    return not any(w in BLOCKED for w in words)
+
+
 def get_footage(scenes):
     """One different clip per scene, in script order."""
     used, clips = set(), []
     for query in scenes[:30]:
         hit = None
         for term in (query, query.split()[-1], "landscape"):
-            hit = next((h for h in search(term) if h["id"] not in used), None)
+            hit = next((h for h in search(term) if h["id"] not in used and allowed(h)), None)
             if hit:
                 break
         if not hit:
@@ -95,48 +108,70 @@ def get_footage(scenes):
     return clips
 
 
-def seconds(stamp):
-    h, m, sec = stamp.replace(",", ".").split(":")
-    return int(h) * 3600 + int(m) * 60 + float(sec)
+CTA = " If this helped you, please like and subscribe."
 
 
-def stamp(t):
-    ms = round(t * 1000)
-    return (f"{ms // 3600000:02}:{ms // 60000 % 60:02}:"
-            f"{ms // 1000 % 60:02},{ms % 1000:03}")
+def ass_time(t):
+    cs = round(t * 100)
+    return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
 
 
-def shorten_captions(path, size=4):
-    """Split long captions into a few words at a time."""
-    with open(path, encoding="utf-8") as f:
-        blocks = re.split(r"\n\s*\n", f.read().strip())
-    out = []
-    for block in blocks:
-        lines = block.splitlines()
-        start, end = [seconds(x.strip()) for x in lines[1].split("-->")]
-        words = " ".join(lines[2:]).split()
-        per_word = (end - start) / len(words)
-        for i in range(0, len(words), size):
-            chunk = words[i:i + size]
-            t0 = start + i * per_word
-            t1 = t0 + len(chunk) * per_word
-            out.append(f"{len(out) + 1}\n{stamp(t0)} --> {stamp(t1)}\n{' '.join(chunk)}\n")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(out))
+def speak(text, rate):
+    """Save the narration and return (start, end, word) for every word."""
+    words = []
+    talk = edge_tts.Communicate(text, VOICE, rate=rate, boundary="WordBoundary")
+    with open("voice.mp3", "wb") as audio:
+        for chunk in talk.stream_sync():
+            if chunk["type"] == "audio":
+                audio.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                start = chunk["offset"] / 1e7
+                words.append((start, start + chunk["duration"] / 1e7, chunk["text"]))
+    return words
+
+
+def make_captions(words, size=3):
+    """Large captions; the word being spoken turns yellow."""
+    head = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV
+Style: Default,DejaVu Sans,86,&H00FFFFFF,&H00000000,&H80000000,-1,1,7,3,2,60,60,520
+
+[Events]
+Format: Layer, Start, End, Style, Text
+"""
+    lines = []
+    for i in range(0, len(words), size):
+        group = words[i:i + size]
+        for n, (start, end, _) in enumerate(group):
+            if n + 1 < len(group):
+                end = group[n + 1][0]
+            text = " ".join(
+                ("{\\c&H00FFFF&}" + w + "{\\c&HFFFFFF&}") if k == n else w
+                for k, (_, _, w) in enumerate(group))
+            lines.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,{text}\n")
+    with open("subs.ass", "w", encoding="utf-8") as f:
+        f.write(head + "".join(lines))
+
+
+def duration(path):
+    return float(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", path]))
 
 
 def render(script, clips):
-    with open("script.txt", "w", encoding="utf-8") as f:
-        f.write(script)
-    subprocess.run(
-        ["edge-tts", "--voice", VOICE, "--rate=-5%", "--file", "script.txt",
-         "--write-media", "voice.mp3", "--write-subtitles", "subs.srt"],
-        check=True,
-    )
-    shorten_captions("subs.srt")
-    length = float(subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "csv=p=0", "voice.mp3"]))
+    text = script.strip() + CTA
+    words = speak(text, "-5%")
+    length = duration("voice.mp3")
+    if length > 178:  # Shorts must be 3 minutes or less
+        words = speak(text, f"+{int((length * 0.95 / 176 - 1) * 100) + 1}%")
+        length = duration("voice.mp3")
+    make_captions(words)
     print(f"Video length: {length:.0f} seconds")
     part = length / len(clips) + 0.1
     crop = ("scale=1080:1920:force_original_aspect_ratio=increase,"
@@ -150,8 +185,7 @@ def render(script, clips):
                 check=True,
             )
             listing.write(f"file 'part{n}.mp4'\n")
-    captions = ("subtitles=subs.srt:force_style='Fontsize=15,Bold=1,Outline=2,"
-                "Alignment=2,MarginV=70'")
+    captions = "subtitles=subs.ass"
     subprocess.run(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt",
          "-i", "voice.mp3", "-map", "0:v", "-map", "1:a", "-vf", captions,
@@ -189,11 +223,11 @@ if __name__ == "__main__":
     topic = next_topic()
     for _ in range(3):
         meta = write_script(topic)
-        if len(meta["script"].split()) >= 330:
+        if 370 <= len(meta["script"].split()) <= 430:
             break
-        print("Script too short, asking again.")
+        print("Script length is off, asking again.")
     else:
-        sys.exit("Script stayed too short. Run again.")
+        sys.exit("Script length stayed wrong. Run again.")
     clips = get_footage(meta["scenes"])
     render(meta["script"], clips)
     upload(meta)
