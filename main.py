@@ -13,13 +13,21 @@ PRIVACY = env.get("PRIVACY") or "private"
 
 
 def next_topic():
-    """topics.txt lines: topic | your own angle or insight"""
-    with open("topics.txt", encoding="utf-8") as f:
-        topics = [line.strip() for line in f if line.strip()]
-    i = int(env.get("GITHUB_RUN_NUMBER", "1")) - 1
-    if i >= len(topics):
-        sys.exit("Out of topics. Add more lines to topics.txt.")
-    return topics[i]
+    """First line in topics.txt that is not yet listed in done.txt."""
+    done = set()
+    if os.path.exists("done.txt"):
+        with open("done.txt", encoding="utf-8") as f:
+            done = {line.strip() for line in f}
+    with open("topics.txt", encoding="utf-8-sig") as f:
+        for line in f:
+            if line.strip() and line.strip() not in done:
+                return line.strip()
+    sys.exit("Out of topics. Add more lines to topics.txt.")
+
+
+def mark_done(topic):
+    with open("done.txt", "a", encoding="utf-8") as f:
+        f.write(topic + "\n")
 
 
 def write_script(topic):
@@ -130,6 +138,10 @@ def speak(text, rate):
     return words
 
 
+# Optional opening text, e.g. "A story by <your pen name>". Empty = none.
+CREDIT = ""
+
+
 def make_captions(words, size=3):
     """Large captions; the word being spoken turns yellow."""
     head = """[Script Info]
@@ -141,10 +153,14 @@ PlayResY: 1920
 Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV
 Style: Default,DejaVu Sans,86,&H00FFFFFF,&H00000000,&H80000000,-1,1,7,3,2,60,60,520
 
+Style: Credit,DejaVu Sans,44,&H00FFFFFF,&H00000000,&H80000000,0,1,3,1,8,60,60,260
+
 [Events]
 Format: Layer, Start, End, Style, Text
 """
     lines = []
+    if CREDIT:
+        lines.append(f"Dialogue: 0,{ass_time(0)},{ass_time(4)},Credit,{CREDIT}\n")
     for i in range(0, len(words), size):
         group = words[i:i + size]
         for n, (start, end, _) in enumerate(group):
@@ -221,13 +237,15 @@ def upload(meta):
 
 if __name__ == "__main__":
     topic = next_topic()
-    for _ in range(3):
+    for attempt in range(1, 4):
         meta = write_script(topic)
-        if 370 <= len(meta["script"].split()) <= 430:
+        count = len(meta["script"].split())
+        if 370 <= count <= 430 or (attempt == 3 and count >= 300):
             break
-        print("Script length is off, asking again.")
+        print(f"Script had {count} words, asking again.")
     else:
-        sys.exit("Script length stayed wrong. Run again.")
+        sys.exit("Script stayed too short. Run again.")
     clips = get_footage(meta["scenes"])
     render(meta["script"], clips)
     upload(meta)
+    mark_done(topic)
