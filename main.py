@@ -30,6 +30,35 @@ def mark_done(topic):
         f.write(topic + "\n")
 
 
+def ask_gemini(prompt):
+    """Try the main model, then the lighter backup, waiting between rounds."""
+    for attempt, wait in enumerate((0, 60, 180), 1):
+        time.sleep(wait)
+        for model in (MODEL, "gemini-flash-lite-latest"):
+            try:
+                r = requests.post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent",
+                    headers={"x-goog-api-key": env["GEMINI_API_KEY"]},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json"},
+                    },
+                    timeout=180,
+                )
+                if r.ok:
+                    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    meta = json.loads(text)
+                    if all(k in meta for k in ("script", "title", "description", "scenes")):
+                        print(f"Script written by {model}")
+                        return meta
+                print(f"Round {attempt}, {model}: {r.status_code} {r.text[:300]}")
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError,
+                    KeyError, IndexError, TypeError, ValueError) as e:
+                print(f"Round {attempt}, {model}: {e}")
+    sys.exit("Both Gemini models are unavailable. Run again later.")
+
+
 def write_script(topic):
     prompt = (
         f"Write a 390-410 word narration (just under three minutes) for a YouTube Short about: {topic}\n"
@@ -46,30 +75,7 @@ def write_script(topic):
         "praying hands, man in storm. Never search for God, Jesus, angels, "
         "crosses, statues or religious paintings)."
     )
-    for attempt in range(1, 4):
-        try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-                headers={"x-goog-api-key": env["GEMINI_API_KEY"]},
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-                timeout=300,
-            )
-            if r.status_code not in (429, 500, 503, 504):
-                break
-            problem = r.text
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
-            problem = str(e)
-        print(f"Gemini attempt {attempt} failed: {problem}")
-        if attempt == 3:
-            sys.exit("Gemini did not answer after 3 tries. Try again later.")
-        time.sleep(60)
-    if not r.ok:
-        print(r.text)
-    r.raise_for_status()
-    return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+    return ask_gemini(prompt)
 
 
 def search(query):
