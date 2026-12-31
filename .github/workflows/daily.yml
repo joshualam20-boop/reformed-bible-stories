@@ -1,7 +1,7 @@
 name: daily-short
 on:
   schedule:
-    - cron: "0 14 * * *"   # 14:00 UTC daily
+    - cron: "0 9 * * *"   # 5:00 pm Malaysia time
   workflow_dispatch:
 
 permissions:
